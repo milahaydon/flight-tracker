@@ -112,6 +112,12 @@ body[data-base=light] #status{background:rgba(255,255,255,.85);color:#3b4654}
   </div>
   <label class="tog"><span><b>Airports &amp; navaids</b><small>Big airports from zoom 3, smaller ones from zoom 6, VOR/NDB beacons from zoom 7</small></span><input type="checkbox" id="ovl"></label>
   <p class="note" id="ovlNote"></p>
+  <h3>Helper (Cloudflare)</h3>
+  <form id="hF">
+    <input id="hUrl" type="url" placeholder="https://flight-radar-helper.….workers.dev" autocomplete="off" aria-label="Helper address" style="margin-bottom:8px">
+    <div class="inline"><input id="hKey" type="password" placeholder="App key" autocomplete="off" aria-label="App key"><button>Save</button></div>
+  </form>
+  <p class="note" id="hNote">Fetches flight data for the app and sends Telegram alerts.</p>
 </section>
 
 <section class="panel" id="filters" hidden>
@@ -135,9 +141,10 @@ body[data-base=light] #status{background:rgba(255,255,255,.85);color:#3b4654}
 
 <section class="panel" id="tracked" hidden>
   <div class="ph"><h2>Tracked flights</h2><button class="x" data-close aria-label="Close">×</button></div>
+  <p class="note" id="tgNote" style="margin:0 0 6px;color:var(--gold)"></p>
   <div id="tList"></div>
   <button id="notif" class="wide">Turn on browser alerts</button>
-  <p class="note">Tracked flights stay on the map whatever the filters, with their trail. You get alerts for take-off, landing, emergency codes and lost signal while the app is open. Telegram alerts come in stage 2.</p>
+  <p class="note">Tracked flights stay on the map whatever the filters, with their trail. You get alerts for take-off, landing, emergency codes and lost signal while the app is open. With the helper set up, Telegram alerts keep coming when the app is closed.</p>
 </section>
 
 <section class="panel sheet" id="info" hidden></section>
@@ -202,7 +209,7 @@ for(const [icao,iata,name,color] of AIRLINES){AL[icao]={name,color,iata};if(iata
 const QUICK=[['A388','A380'],['B748','747-8'],['B744','747-400'],['A359','A350-900'],['A35K','A350-1000'],['B789','787-9'],['B77W','777-300ER'],['A21N','A321neo'],['A20N','A320neo'],['B38M','737 MAX 8'],['A320','A320'],['B738','737-800'],['E190','E190'],['AT76','ATR 72']];
 
 /* ---------- state ---------- */
-const S=Object.assign({base:'dark',ovl:false,airlines:[],types:[],aMin:'',aMax:'',gnd:false},load('fr_s',{}));
+const S=Object.assign({base:'dark',ovl:false,airlines:[],types:[],aMin:'',aMax:'',gnd:false,helper:'',key:''},load('fr_s',{}));
 const saveS=()=>save('fr_s',S);
 const starred=load('fr_star',{});
 const meta=load('fr_meta',{});            // hex -> [reg,type], learnt over time
@@ -399,7 +406,7 @@ const APIS=[
     return p;}}
 ];
 let apiIdx=0;
-async function fetchT(url,ms=12000){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);try{return await fetch(url,{signal:c.signal,cache:'no-store'});}finally{clearTimeout(t);}}
+async function fetchT(url,ms=12000,opts={}){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);try{return await fetch(url,{...opts,signal:c.signal,cache:'no-store'});}finally{clearTimeout(t);}}
 function fromAX(a){
   if(a.lat==null||a.lon==null||!a.hex)return null;
   const gnd=a.alt_baro==='ground',now=Date.now();
@@ -418,6 +425,14 @@ let chain=Promise.resolve();
 function adsb(path){const p=chain.then(()=>adsbNow(path));chain=p.catch(()=>{}).then(()=>sleep(1100));return p;}
 async function adsbNow(path){
   const errs=[];
+  if(S.helper){
+    try{
+      const r=await fetchT(S.helper+'/ax'+path);
+      if(r.ok){const j=await r.json();src=r.headers.get('X-Source')||'helper';return(j.ac||j.aircraft||[]).map(fromAX).filter(Boolean);}
+      let msg='helper '+r.status;try{msg=(await r.json()).error||msg;}catch(e){}
+      throw new Error(msg);
+    }catch(e){throw new Error(e.name==='AbortError'?'helper timed out':e.message==='Failed to fetch'||e.message==='Load failed'?'helper unreachable, check its address':e.message);}
+  }
   for(let k=0;k<APIS.length;k++){
     const i=(apiIdx+k)%APIS.length,A=APIS[i],p=A.path(path);
     if(p==null)continue;
@@ -434,15 +449,16 @@ let osAt=0,osBlock=0;
 async function openSky(){
   const now=Date.now();
   if(now<osBlock){modeTxt='OpenSky daily limit reached, zoom in for live planes';return 30000;}
-  if(now-osAt<70000)return 70000-(now-osAt)+500;
+  const gap=S.helper?85000:70000;
+  if(now-osAt<gap)return gap-(now-osAt)+500;
   let r;
-  try{r=await fetchT('https://opensky-network.org/api/states/all',25000);}
-  catch(e){throw new Error('OpenSky '+(e.name==='AbortError'?'timed out':'blocked/offline')+', zoom in to use the live area view');}
-  if(r.status===429){osBlock=now+(+r.headers.get('X-Rate-Limit-Retry-After-Seconds')||3600)*1000;modeTxt='OpenSky daily limit reached, zoom in for live planes';return 30000;}
-  if(!r.ok)throw new Error('OpenSky '+r.status);
-  const j=await r.json();osAt=Date.now();src='OpenSky';
+  try{r=await fetchT(S.helper?S.helper+'/os':'https://opensky-network.org/api/states/all',30000);}
+  catch(e){throw new Error(S.helper?'helper unreachable, check its address':'OpenSky blocked/offline. Set up the helper (Map panel)');}
+  if(r.status===429){osBlock=now+(S.helper?900:(+r.headers.get('X-Rate-Limit-Retry-After-Seconds')||3600))*1000;modeTxt='OpenSky daily limit reached, zoom in for live planes';return 30000;}
+  if(!r.ok){let msg='OpenSky '+r.status;try{msg=(await r.json()).error||msg;}catch(e){}throw new Error(msg);}
+  const j=await r.json();osAt=Date.now();src=r.headers.get('X-Source')||'OpenSky';
   ingest((j.states||[]).map(fromOS));
-  return 75000;
+  return S.helper?90000:75000;
 }
 
 /* ---------- merging data ---------- */
@@ -560,7 +576,29 @@ function toggleStar(h){
   if(starred[h]){delete starred[h];}
   else{const p=planes.get(h);starred[h]={label:p?(p.cs||p.reg||h.toUpperCase()):h.toUpperCase(),at:Date.now()};
     if(p&&!trails.has(h))trails.set(h,[[p.lat,p.lon]]);toast(`Tracking ${starred[h].label}`);}
-  save('fr_star',starred);renderTracked();renderInfo();draw();
+  save('fr_star',starred);syncTrack(starred[h]?'add':'remove',h,starred[h]?starred[h].label:'');renderTracked();renderInfo();draw();
+}
+let tgState='';
+async function syncTrack(action,hex,label){
+  if(!S.helper||!S.key)return;
+  try{
+    const opts=action?{method:'POST',headers:{'Content-Type':'application/json','X-App-Key':S.key},body:JSON.stringify({action,hex,label})}:{headers:{'X-App-Key':S.key}};
+    const r=await fetchT(S.helper+'/track',12000,opts);
+    const j=await r.json();
+    if(!r.ok){tgState=j.error||('helper '+r.status);renderTracked();return;}
+    tgState=j.linked?'linked':'unlinked';
+    if(!action){
+      const fl=j.flights||{};
+      for(const h of Object.keys(starred)){
+        if(fl[h]||!/^[0-9a-f]{6}$/.test(h))continue;
+        if(!S.synced)syncTrack('add',h,starred[h].label);else delete starred[h];
+      }
+      for(const [h,f] of Object.entries(fl))if(!starred[h])starred[h]={label:f.label,at:f.at||Date.now()};
+      if(!S.synced){S.synced=true;saveS();}
+      save('fr_star',starred);draw();
+    }
+    renderTracked();
+  }catch(e){tgState='Helper unreachable';renderTracked();}
 }
 $('#info').addEventListener('click',e=>{
   if(e.target.closest('[data-close]')){$('#info').hidden=true;sel=null;follow=false;draw();return;}
@@ -579,6 +617,20 @@ $$('[data-open]').forEach(b=>b.addEventListener('click',()=>{
 }));
 $$('.panel:not(.sheet) [data-close]').forEach(b=>b.addEventListener('click',()=>{b.closest('.panel').hidden=true;$$('[data-open]').forEach(x=>x.classList.remove('on'));}));
 $('#baseSeg').addEventListener('click',e=>{const b=e.target.closest('[data-base]');if(b)setBase(b.dataset.base);});
+$('#hF').addEventListener('submit',async e=>{
+  e.preventDefault();
+  let u=$('#hUrl').value.trim().replace(/\/+$/,'');
+  if(u&&!/^https:\/\//.test(u))u='https://'+u.replace(/^http:\/\//,'');
+  S.helper=u;S.key=$('#hKey').value.trim();S.synced=false;saveS();
+  if(!u){$('#hNote').textContent='Helper removed.';osAt=0;refresh();return;}
+  $('#hNote').textContent='Checking…';
+  try{
+    const r=await fetchT(u+'/health',10000);const j=await r.json();
+    const miss=[!j.opensky_account&&'OpenSky secrets',!j.telegram&&'Telegram token',!j.storage&&'RADAR storage',!j.app_key&&'APP_KEY'].filter(Boolean);
+    $('#hNote').textContent=miss.length?'Connected, but missing: '+miss.join(', '):'Connected ✓ Everything is set up.';
+  }catch(err){$('#hNote').textContent="Couldn't reach the helper. Check the address (it ends in .workers.dev).";}
+  osAt=0;osBlock=0;refresh();syncTrack();
+});
 $('#ovl').addEventListener('change',e=>{S.ovl=e.target.checked;saveS();if(S.ovl)loadOverlay();else $('#ovlNote').textContent='';draw();});
 
 function badge(){
@@ -635,10 +687,12 @@ function renderTracked(){
     const line=!p?'Searching…':st.lost?'Signal lost':p.gnd?'On the ground':p.alt!=null?`${fmt(p.alt)} ft${p.gs?' · '+Math.round(p.gs)+' kt':''}`:'';
     return `<div class="item" data-h="${esc(h)}"><button class="go"><b>${esc(st.label)}</b><small>${esc(line)}</small></button><button class="rm" aria-label="Stop tracking">×</button></div>`;
   }).join(''):'<p class="empty">No tracked flights yet. Tap a plane, then “Track flight”.</p>';
+  $('#tgNote').textContent=!S.helper||!S.key?'Telegram alerts: add your helper address and app key in the Map panel.'
+    :tgState==='linked'?'Telegram alerts are on ✓':tgState==='unlinked'?'Telegram not linked yet: in Telegram, send your bot  /link YOUR-APP-KEY':tgState?'Telegram: '+tgState:'Checking Telegram…';
 }
 $('#tList').addEventListener('click',e=>{
   const it=e.target.closest('.item');if(!it)return;const h=it.dataset.h;
-  if(e.target.closest('.rm')){delete starred[h];save('fr_star',starred);renderTracked();if(sel===h)renderInfo();draw();return;}
+  if(e.target.closest('.rm')){delete starred[h];save('fr_star',starred);syncTrack('remove',h,'');renderTracked();if(sel===h)renderInfo();draw();return;}
   const p=planes.get(h);if(p){map.setView([p.lat,p.lon],Math.max(map.getZoom(),7));select(h);}else toast('Not found yet, still searching');
 });
 $('#notif').addEventListener('click',async()=>{
@@ -695,7 +749,9 @@ setInterval(()=>{if(metaDirty){metaDirty=false;const ks=Object.keys(meta);if(ks.
 /* ---------- start ---------- */
 setBase(S.base);
 $('#ovl').checked=S.ovl;if(S.ovl)loadOverlay();
-renderFilters();renderTracked();resize();refresh();
+$('#hUrl').value=S.helper;$('#hKey').value=S.key;
+renderFilters();renderTracked();resize();refresh();syncTrack();
+setInterval(()=>syncTrack(),60000);
 }
 </script>
 </body>
