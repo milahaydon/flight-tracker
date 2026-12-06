@@ -210,6 +210,8 @@ const QUICK=[['A388','A380'],['B748','747-8'],['B744','747-400'],['A359','A350-9
 
 /* ---------- state ---------- */
 const S=Object.assign({base:'dark',ovl:false,airlines:[],types:[],aMin:'',aMax:'',gnd:false,helper:'',key:''},load('fr_s',{}));
+const DEFAULT_HELPER='https://flight-radar-helper.milahaydon.workers.dev';
+if(!S.helper)S.helper=DEFAULT_HELPER;
 const saveS=()=>save('fr_s',S);
 const starred=load('fr_star',{});
 const meta=load('fr_meta',{});            // hex -> [reg,type], learnt over time
@@ -647,7 +649,7 @@ $('#hF').addEventListener('submit',async e=>{
   let u=$('#hUrl').value.trim().replace(/\/+$/,'');
   if(u&&!/^https:\/\//.test(u))u='https://'+u.replace(/^http:\/\//,'');
   S.helper=u;S.key=$('#hKey').value.trim();S.synced=false;saveS();
-  if(!u){$('#hNote').textContent='Helper removed.';osAt=0;refresh();return;}
+  if(!u){u=DEFAULT_HELPER;S.helper=u;saveS();$('#hUrl').value=u;}
   $('#hNote').textContent='Checking…';
   try{
     const r=await fetchT(u+'/health',10000);const j=await r.json();
